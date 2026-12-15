@@ -16,6 +16,7 @@ import time
 import azure.functions as func
 
 import normalizer
+import outlook_connector
 from normalizer import InvalidEvent, parse_event
 
 # AuthLevel.FUNCTION: callers must send the function key (x-functions-key header).
@@ -121,3 +122,58 @@ def handle_message(message_body: bytes, event_id: str | None, correlation_id: st
 def sam_normalizer(msg: func.ServiceBusMessage) -> None:
     """SAMNormalizer: normalizes a SAM event from the queue and stores it (Notifications + NotificationOutbox)."""
     handle_message(msg.get_body(), msg.message_id, msg.correlation_id)
+
+
+# =============================================================================================
+# Outlook ('UAI - Important Actions') Connector + Normalizer (Service Bus: ingress-outlook)
+# =============================================================================================
+
+@app.timer_trigger(schedule="0 0 */12 * * *", arg_name="timer", run_on_startup=False)
+def outlook_subscription_manager(timer: func.TimerRequest) -> None:
+    """Create/renew Microsoft Graph mail folder subscriptions for all dynamic UAI users."""
+    if not os.environ.get("OUTLOOK_WEBHOOK_URL", "").strip():
+        logging.info("OUTLOOK_WEBHOOK_URL not set; skipping Outlook subscription sync.")
+        return
+    outlook_connector.ensure_outlook_subscriptions()
+
+
+@app.route(route="outlook-webhook", methods=["GET", "POST"], auth_level=func.AuthLevel.ANONYMOUS)
+def outlook_webhook(req: func.HttpRequest) -> func.HttpResponse:
+    """Graph change-notification webhook: validates handshake and queues events to ingress-outlook."""
+    validation_token = req.params.get("validationToken")
+    if validation_token:
+        return func.HttpResponse(validation_token, status_code=200, mimetype="text/plain")
+
+    try:
+        events = outlook_connector.parse_webhook_notifications(req.get_body())
+    except Exception:
+        logging.warning("Invalid Outlook webhook payload", exc_info=True)
+        return _reply(400, {"message": "Invalid notification payload."})
+
+    if events:
+        from azure.servicebus import ServiceBusMessage
+
+        queue = os.environ.get("OUTLOOK_SERVICEBUS_QUEUE", "ingress-outlook")
+        messages = [
+            ServiceBusMessage(
+                json.dumps(ev),
+                content_type="application/json",
+                message_id=ev["messageId"],
+            )
+            for ev in events
+        ]
+        with _service_bus_client() as client, client.get_queue_sender(queue_name=queue) as sender:
+            sender.send_messages(messages)
+        logging.info("Queued %d Outlook webhook event(s) to %s", len(messages), queue)
+
+    return _reply(202, {"queued": len(events)})
+
+
+@app.service_bus_queue_trigger(
+    arg_name="msg",
+    queue_name="%OUTLOOK_SERVICEBUS_QUEUE%",
+    connection="ServiceBusConnection",
+)
+def outlook_normalizer(msg: func.ServiceBusMessage) -> None:
+    """OutlookNormalizer: fetches mail from Graph, normalizes it, and pushes to UAI /api/notifications/ingest."""
+    outlook_connector.process_outlook_message(msg.get_body())
