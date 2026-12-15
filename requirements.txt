@@ -1,0 +1,4 @@
+azure-functions>=1.21
+azure-servicebus>=7.12
+azure-identity>=1.17
+pyodbc>=5.1
