@@ -1,0 +1,21 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "OUTLOOK_CLIENT_ID": "",
+    "OUTLOOK_TENANT_ID": "",
+    "OUTLOOK_CLIENT_SECRET": "",
+    "OUTLOOK_MAILBOX": "",
+    "OUTLOOK_RECIPIENT_ID": "",
+    "OUTLOOK_FOLDER_NAME": "UAI-Actions",
+    "OUTLOOK_POLL_SCHEDULE": "0 */2 * * * *",
+    "ServiceBusConnection__fullyQualifiedNamespace": "brakesindia-uaipoc.servicebus.windows.net",
+    "OUTLOOK_STATE_ACCOUNT_URL": "https://brakesindiauaipoc.blob.core.windows.net",
+    "AzureWebJobs.OutlookConnector.Disabled": "true",
+    "SAM_DETAIL_URL_TEMPLATE": "https://<actual-sam-host>/requests/{requestId}",
+    "AzureWebJobs.SAMConnector.Disabled": "true",
+    "UAI_INGEST_URL": "https://brakesindia-backend-fkcjepdubkenhhhb.centralindia-01.azurewebsites.net/api/notifications/ingest",
+    "UAI_INGEST_API_KEY": ""
+  }
+}

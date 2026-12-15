@@ -1,4 +1,14 @@
-.venv
-__pycache__
+.git/
+.vscode/
+.venv/
+**/__pycache__/
 local.settings.json
-tests
+.env
+.env.*
+tests/
+README.md
+.gitignore
+
+local.settings.example.json
+
+examples/

@@ -1,4 +1,6 @@
 local.settings.json
+.env
+.env.*
 .venv/
 __pycache__/
-.python_packages/
+*.pyc
