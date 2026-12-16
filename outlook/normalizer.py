@@ -1,67 +1,127 @@
 import json
 import logging
-import os
-import urllib.request
-from typing import Any
 
 import azure.functions as func
+
+from common.database import save_notification
+from common.servicebus import queue_sender, publish
+
 
 outlook_normalizer_bp = func.Blueprint()
 
 
-def to_uai_ingest_payload(data: dict[str, Any]) -> dict[str, Any]:
-    """Map an OutlookConnector Service Bus message into UAI's /api/notifications/ingest schema."""
+def normalize_outlook(data):
+
     action_id = (data.get("actionId") or "").strip()
     mailbox = (data.get("mailbox") or "").strip().lower()
+
+    if data.get("source") != "Outlook":
+        raise ValueError("Invalid Outlook source")
+
     if not action_id or not mailbox:
-        raise ValueError("Outlook message requires actionId and mailbox")
+        raise ValueError(
+            "Outlook message requires actionId and mailbox"
+        )
+
+    title = (data.get("subject") or "").strip()
 
     return {
-        "externalMessageId": action_id,
-        "applicationName": "Outlook",
-        "title": (data.get("subject") or "(No subject)").strip(),
-        "description": data.get("description") or "",
-        "sender": data.get("sender") or "",
-        "category": "Email",
+        "source_app": "Outlook",
+        "event_id": action_id,
+        "source_record_id": data.get("sourceId"),
+        "recipient_email": mailbox,
+        "title": title or "(No subject)",
+        "message": data.get("description") or "",
         "priority": "Medium",
-        "assignedTo": mailbox,
-        "receivedDate": data.get("receivedAt"),
-        "sourceRedirectUrl": data.get("deepLink"),
+        "redirect_url": data.get("deepLink"),
+        "payload": data
     }
 
 
-def post_ingest(payload: dict[str, Any]) -> dict[str, Any]:
-    ingest_url = os.environ["UAI_INGEST_URL"].strip()
-    ingest_key = os.environ["UAI_INGEST_API_KEY"].strip()
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        ingest_url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-API-Key": ingest_key,
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
-        raw = resp.read()
-        return json.loads(raw) if raw else {}
-
-
-@outlook_normalizer_bp.function_name(name="OutlookNormalizer")
+@outlook_normalizer_bp.function_name(
+    name="OutlookNormalizer"
+)
 @outlook_normalizer_bp.service_bus_queue_trigger(
     arg_name="msg",
     queue_name="ingress-outlook",
-    connection="ServiceBusConnection",
+    connection="ServiceBusConnection"
 )
-def outlook_normalizer(msg: func.ServiceBusMessage) -> None:
-    """Consume OutlookConnector events from ingress-outlook and push to UAI backend."""
-    data = json.loads(msg.get_body().decode("utf-8"))
-    payload = to_uai_ingest_payload(data)
-    result = post_ingest(payload)
+def outlook_normalizer(
+    msg: func.ServiceBusMessage
+) -> None:
+
     logging.info(
-        "OutlookNormalizer actionId=%s created=%s",
-        payload["externalMessageId"],
-        result.get("created"),
+        "OutlookNormalizer started. MessageId=%s",
+        msg.message_id
     )
+
+    try:
+
+        # Step 1: Read Service Bus message
+        data = json.loads(
+            msg.get_body().decode("utf-8")
+        )
+
+        # Step 2: Normalize Outlook payload
+        notification = normalize_outlook(data)
+
+        # Step 3: Save notification and outbox
+        # in a single SQL transaction
+        result = save_notification(**notification)
+
+        logging.info(
+            "Outlook SQL save completed. "
+            "NotificationId=%s OutboxCount=%s Created=%s",
+            result["notificationId"],
+            len(result["outboxes"]),
+            result["created"]
+        )
+
+        # Step 4: Publish each pending outbox
+        # after successful SQL commit.
+        for outbox in result["outboxes"]:
+
+            if outbox["outboxStatus"] != "Pending":
+
+                logging.info(
+                    "Notification publishing skipped. "
+                    "OutboxId=%s Status=%s",
+                    outbox["outboxId"],
+                    outbox["outboxStatus"]
+                )
+
+                continue
+
+            notification_event = {
+                "actionId": data["actionId"],
+                "eventId": f"notification-{outbox['outboxId']}",
+                "notificationId": result["notificationId"],
+                "outboxId": outbox["outboxId"],
+                "sourceApp": "Outlook",
+                "channel": outbox["channel"]
+            }
+
+            with queue_sender("notify-teams") as sender:
+
+                publish(sender, notification_event)
+
+            logging.info(
+                "Teams notification event published. "
+                "OutboxId=%s Channel=%s",
+                outbox["outboxId"],
+                outbox["channel"]
+            )
+
+        logging.info(
+            "OutlookNormalizer completed successfully"
+        )
+
+    except Exception:
+
+        logging.exception(
+            "OutlookNormalizer failed. MessageId=%s",
+            msg.message_id
+        )
+
+        # Allow Service Bus to retry the message.
+        raise

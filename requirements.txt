@@ -3,3 +3,4 @@ azure-identity>=1.19,<2
 azure-servicebus>=7.12,<8
 azure-storage-blob>=12.24,<13
 requests>=2.32,<3
+pymssql==2.3.13
