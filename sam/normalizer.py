@@ -5,6 +5,8 @@ import azure.functions as func
 
 from common.database import save_notification
 from common.servicebus import queue_sender, publish
+from sam.decision_handler import handle_decision
+from sam.decision_payload import is_decision
 
 
 sam_normalizer_bp = func.Blueprint()
@@ -101,6 +103,12 @@ def sam_normalizer(
         data = json.loads(
             msg.get_body().decode("utf-8")
         )
+
+        # Approved / rejected: update the approver's item and notify the requester
+        if is_decision(data):
+            handle_decision(data)
+            logging.info("SAMNormalizer completed successfully (decision)")
+            return
 
         # Step 2: Normalize SAM notification
         notification = normalize_sam(data)

@@ -4,6 +4,7 @@ import logging
 import os
 import azure.functions as func
 from common.servicebus import queue_sender, publish
+from sam.decision_payload import is_decision, prepare_decision_event
 from sam.payload import prepare_sam_event
 
 sam_bp = func.Blueprint()
@@ -24,7 +25,9 @@ def sam_connector(req: func.HttpRequest) -> func.HttpResponse:
     except ValueError:
         return response({"error": "Invalid JSON"}, 400)
     try:
-        queue, payload = prepare_sam_event(data, os.environ.get("SAM_DETAIL_URL_TEMPLATE", ""))
+        template = os.environ.get("SAM_DETAIL_URL_TEMPLATE", "")
+        prepare = prepare_decision_event if is_decision(data) else prepare_sam_event
+        queue, payload = prepare(data, template)
     except ValueError as exc:
         return response({"error": str(exc)}, 400)
     except Exception as exc:
