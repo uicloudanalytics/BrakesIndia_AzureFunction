@@ -14,8 +14,10 @@
     "OUTLOOK_STATE_ACCOUNT_URL": "https://brakesindiauaipoc.blob.core.windows.net",
     "AzureWebJobs.OutlookConnector.Disabled": "true",
     "SAM_DETAIL_URL_TEMPLATE": "https://<actual-sam-host>/requests/{requestId}",
-    "AzureWebJobs.SAMConnector.Disabled": "true",
-    "UAI_INGEST_URL": "https://brakesindia-backend-fkcjepdubkenhhhb.centralindia-01.azurewebsites.net/api/notifications/ingest",
-    "UAI_INGEST_API_KEY": ""
+    "SAM_TEAMS_BOT_ENABLED": "true",
+    "BOT_APP_ID": "",
+    "BOT_APP_PASSWORD": "",
+    "BOT_TENANT_ID": "",
+    "AzureWebJobs.SAMConnector.Disabled": "true"
   }
 }

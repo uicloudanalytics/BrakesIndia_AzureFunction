@@ -60,6 +60,19 @@ def test_connection():
         return cursor.fetchone()
 
 
+def get_bot_conversation(aad_object_id):
+
+    with db_transaction() as cursor:
+
+        cursor.execute("""
+            SELECT ConversationId, ServiceUrl
+            FROM sh_uai.BotConversations
+            WHERE AadObjectId = %s
+        """, (str(aad_object_id).lower(),))
+
+        return cursor.fetchone()
+
+
 def get_user_by_email(cursor, email):
 
     email = email.strip().lower()
