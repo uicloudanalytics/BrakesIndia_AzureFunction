@@ -89,7 +89,6 @@ def send_activity(record):
         },
         "activityType": "actionRequired",
         "chainId": outbox_id,
-        "teamsAppId": os.environ["TEAMS_APP_ID"],
         "previewText": {
             "content": title
         },
@@ -134,12 +133,20 @@ def send_activity(record):
 
     if response.status_code != 204:
 
+        try:
+            error = response.json().get("error", {})
+        except ValueError:
+            error = {}
+
         logging.error(
             "Teams Activity failed. "
-            "OutboxId=%s HTTPStatus=%s RequestId=%s",
+            "OutboxId=%s HTTPStatus=%s RequestId=%s "
+            "GraphCode=%s GraphMessage=%s",
             outbox_id,
             response.status_code,
-            response.headers.get("request-id")
+            response.headers.get("request-id"),
+            error.get("code"),
+            str(error.get("message"))[:300]
         )
 
         raise RuntimeError(
