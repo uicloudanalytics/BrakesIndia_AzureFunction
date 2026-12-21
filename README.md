@@ -68,6 +68,15 @@ If the app already contains deployed functions, merge this project into their so
 References: https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-python and https://learn.microsoft.com/en-us/graph/delta-query-messages
 
 
+## SAM approve / reject from UAI (`sam-actions`)
+
+The UAI backend validates the approver, reserves the action in `sh_uai.ActionRequests` and queues it on `sam-actions`. `SAMActionConsumer` calls SAM and records the result.
+
+- Create queue `sam-actions` (max delivery 10, lock 1 minute). Backend identity: **Azure Service Bus Data Sender**; Function App identity: **Azure Service Bus Data Receiver**.
+- Run `sql/ActionRequests.sql` on the UAI database.
+- Function App settings: `SAM_API_URL` (SAM base URL, no path) and `SAM_ACTION_KEY` (sent as `X-API-Key`; must equal SAM's configured key). Never commit the key.
+- SAM call: `POST {SAM_API_URL}/api/sam/integration/requests/{sourceRecordId}/decision` with `{"action","performedBy","comments","actionRequestId"}`. `actionRequestId` is SAM's idempotency key, so retries are safe. 400/401/403/404/409 mark the action Failed (no retry); timeouts and 5xx retry.
+
 ## SAM connector – setup and test
 
 ### Service Bus and identity
