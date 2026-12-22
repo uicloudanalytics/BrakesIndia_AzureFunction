@@ -1,6 +1,49 @@
 # Brakes India – Common UAI Function App
 
-Target: existing `brakesIndia-uaipoc`, Python 3.12, Azure Functions v2. `OutlookConnector` and `SAMConnector` are registered. Both source connectors are implemented. Outlook/SAM normalizers, notification, SQL and status processing modules are intentionally empty. No bot, SQL or Teams API access is needed at this stage.
+Target: existing `brakesIndia-uaipoc`, Python 3.12, Azure Functions v2. Registered functions: `OutlookConnector`, `OutlookNormalizer`, `SAMConnector`, `SAMNormalizer`, `SAMActionConsumer`, `TeamsNotificationRouter` and `TeamsOutboxDispatcher`. SQL persistence, Teams delivery and SAM decision processing are implemented.
+
+## Current end-to-end flow
+
+- SAM `RequestCreated` -> `SAMConnector` -> `ingress-sam` -> `SAMNormalizer` -> the assigned approver's SQL notification and delivery outboxes -> `notify-teams`.
+- SAM `RequestApproved` / `RequestRejected` use the same ingress queue. They complete the approver's item and create an informational outcome notification for the requester.
+- UAI/bot decisions are validated and reserved by the backend, queued on `sam-actions`, executed by `SAMActionConsumer`, then stored as Approved/Rejected. Requester notifications depend on SAM publishing its decision event back to `SAMConnector`.
+- Bot comments and Approve/Reject appear only for a Pending SAM request whose recipient matches `approverEmail`. Outcome notifications are read-only.
+- Final decisions requeue existing bot outboxes transactionally. The minute-based dispatcher routes them to a PUT of the saved Teams activity ID, updating the original card. An in-flight first delivery whose payload changed is also requeued after its activity ID is saved. Deploy the companion UAI backend changes too; no schema migration is needed. Deployment does not bulk-refresh historical cards.
+- Outlook rules must deliver messages to the configured mailbox folder. `OutlookConnector` reads its Graph delta -> `ingress-outlook` -> `OutlookNormalizer` -> SQL and Teams activity notification. The Function does not create/manage mailbox rules.
+
+## Deploying the bot-card fix
+
+**A Git push alone is not a verified deployment path for this repository.** No GitHub
+Actions deployment workflow is checked in here. If Azure Deployment Center or another
+external pipeline is configured, verify that it deploys the new commit; otherwise
+publish explicitly as shown under [Deploy](#deploy).
+
+1. Deploy this Function repository first, then deploy the companion UAI backend.
+2. Preserve the existing working settings and resources. This fix introduces **no new
+   environment variables, queues or schema migrations**.
+3. Check `SAM_TEAMS_BOT_ENABLED=true` and ensure `TeamsNotificationRouter`,
+   `TeamsOutboxDispatcher`, `SAMNormalizer` and `SAMActionConsumer` are enabled
+   (their `AzureWebJobs.<FunctionName>.Disabled` setting must be absent or `false`).
+4. Verify the existing configuration below, then follow the
+   [live smoke test](#live-smoke-test-after-deploying-both-apps).
+
+| Existing Function settings/resources | Check |
+| --- | --- |
+| `SQL_SERVER`, `SQL_DATABASE`, `SQL_USER`, `SQL_PASSWORD` | Same shared UAI database as the backend; Function login can read/update notifications and outboxes |
+| `ServiceBusConnection__fullyQualifiedNamespace` | Existing namespace; identity has Data Receiver for consumed queues and Data Sender for published queues |
+| `SAM_API_URL`, `SAM_ACTION_KEY`, `SAM_DETAIL_URL_TEMPLATE` | Existing SAM endpoint, integration key and request-detail URL template |
+| `BOT_APP_ID`, `BOT_APP_PASSWORD`, `BOT_TENANT_ID` | Existing bot identity, consistent with the backend |
+| `TEAMS_APP_ID`, `TEAMS_TENANT_ID`, `TEAMS_CLIENT_ID`, `TEAMS_CLIENT_SECRET` | Existing Teams activity/deep-link configuration |
+| `AzureWebJobsStorage` and Outlook settings | Preserve existing host storage, mailbox, folder, schedule and checkpoint configuration |
+| Queues | Keep `ingress-sam`, `ingress-outlook`, `sam-actions` and `notify-teams` |
+
+The companion backend now requeues bot cards after a SAM status sync. Its database
+principal therefore needs `SELECT` and `UPDATE` on `sh_uai.NotificationOutbox`; if it
+previously had SELECT-only access, have the DBA grant UPDATE on that table.
+
+Keep all actual credentials in server configuration. Local `*.code-workspace` files
+are excluded by both `.gitignore` and `.funcignore`; regression tests remain in Git
+but are excluded from Function deployment.
 
 ## Setup before deployment
 
@@ -13,19 +56,22 @@ Target: existing `brakesIndia-uaipoc`, Python 3.12, Azure Functions v2. `Outlook
 ## Function App > Environment variables > App settings
 
 | Setting | Value |
-|---|---|
-| OUTLOOK_CLIENT_ID | Outlook connector App Registration client ID |
-| OUTLOOK_TENANT_ID | Entra tenant ID |
-| OUTLOOK_CLIENT_SECRET | Client secret value (not ID) |
-| OUTLOOK_MAILBOX | Test mailbox UPN |
-| OUTLOOK_RECIPIENT_ID | Same user's Entra object ID |
-| OUTLOOK_FOLDER_NAME | UAI-Actions |
-| OUTLOOK_POLL_SCHEDULE | 0 */2 * * * * |
-| ServiceBusConnection__fullyQualifiedNamespace | brakesindia-uaipoc.servicebus.windows.net |
-| OUTLOOK_STATE_ACCOUNT_URL | https://brakesindiauaipoc.blob.core.windows.net |
-| AzureWebJobs.OutlookConnector.Disabled | true until ready; false to enable |
+| --- | --- |
+| `OUTLOOK_CLIENT_ID` | Outlook connector App Registration client ID |
+| `OUTLOOK_TENANT_ID` | Entra tenant ID |
+| `OUTLOOK_CLIENT_SECRET` | Client secret value (not ID) |
+| `OUTLOOK_MAILBOX` | Test mailbox UPN |
+| `OUTLOOK_RECIPIENT_ID` | Same user's Entra object ID |
+| `OUTLOOK_FOLDER_NAME` | `UAI-Actions` |
+| `OUTLOOK_POLL_SCHEDULE` | `0 */2 * * * *` |
+| `ServiceBusConnection__fullyQualifiedNamespace` | `brakesindia-uaipoc.servicebus.windows.net` |
+| `OUTLOOK_STATE_ACCOUNT_URL` | `https://brakesindiauaipoc.blob.core.windows.net` |
+| `AzureWebJobs.OutlookConnector.Disabled` | `true` until ready; `false` to enable |
 
-Verify hostnames in the portal. No Python credentials to edit. Queue name is in `outlook/connector.py`; container name is in `common/storage.py`. `local.settings.json` contains placeholders only; it is excluded from deployment. Do not upload local settings to Azure or commit actual secrets. Azure host settings already provisioned should be preserved.
+Verify hostnames in the portal. Queue name is in `outlook/connector.py`; container name
+is in `common/storage.py`. Use `local.settings.example.json` as the local template;
+`local.settings.json` is ignored and excluded from deployment. Do not upload local
+settings to Azure or commit actual secrets. Preserve existing Azure host settings.
 
 ## Test Graph locally (optional before deployment)
 
@@ -48,7 +94,8 @@ This read-only test prints counts and confirms Graph links are present. It does 
 
 ## Deploy
 
-Set the Azure `AzureWebJobs.OutlookConnector.Disabled` setting to `true` first. In the project root:
+Publish from this repository's root using an account authorized for the correct Azure
+subscription and Function App:
 
 ```powershell
 az login
@@ -56,17 +103,25 @@ az account set --subscription "<Subscription ID>"
 func azure functionapp publish brakesIndia-uaipoc
 ```
 
-If the app already contains deployed functions, merge this project into their source first; publishing replaces the deployment. OutlookConnector and SAMConnector should be registered. Set `AzureWebJobs.SAMConnector.Disabled` to `true` before deployment if its dependencies are not ready. Once permission scope, configuration and dependencies are approved, set Disabled to false in Azure. Send a test email with subject `Approval Required - UAI PoC Test`, verify the next timer run, then use Service Bus Explorer **Peek** on `ingress-outlook`. Check `deepLink` opens the original email with the mailbox owner's browser session. Service Bus Explorer requires appropriate data access for the operator separately.
+Publishing replaces the app's code deployment, so include all existing functions from
+this repository. Do not use `--publish-local-settings` or replace existing app settings.
+If you deliberately pause a connector during a maintenance window, record its previous
+Disabled setting and restore it afterward; do not leave working ingestion disabled.
+
+Confirm that the publish succeeded and all seven functions listed above are registered.
+Then deploy the UAI backend and run the smoke test. Use Service Bus Explorer **Peek**
+for read-only queue inspection; it requires data access for the operator separately.
 
 ## Behavior and boundaries
 
 - Graph `webLink` is preserved; emails are not modified. Initial sync imports existing messages in the folder. Subsequent runs use Graph delta links and persist a cursor after each successfully published page. Up to 20 pages per run.
-- Immutable message ID + mailbox yields a stable SHA-256 action ID. Service Bus Basic has no duplicate detection. Failed checkpoint writes, retries or overlapping deployments can repeat deliveries; the future normalizer must deduplicate by `actionId` in SQL. No consumer is implemented here, so messages accumulate until consumed or TTL expires.
+- Immutable message ID + mailbox yields a stable SHA-256 action ID. Service Bus Basic has no duplicate detection. Failed checkpoint writes, retries or overlapping deployments can repeat deliveries; `save_notification` deduplicates by source application and event ID in SQL.
 - Removed messages are ignored. Invalid or missing links, HTTP 410 (invalid delta cursor), 429, or other errors stop the run rather than silently advancing the cursor. Investigate failures; a controlled reset can replay prior messages. Do not delete the checkpoint casually. Do not run multiple apps against the same checkpoint.
 - No live Azure deployment or authentication test was performed in preparing this package.
 
-References: https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-python and https://learn.microsoft.com/en-us/graph/delta-query-messages
-
+References:
+[Azure Functions Python](https://learn.microsoft.com/en-us/azure/azure-functions/functions-reference-python)
+and [Graph message delta](https://learn.microsoft.com/en-us/graph/delta-query-messages).
 
 ## SAM approve / reject from UAI (`sam-actions`)
 
@@ -81,7 +136,7 @@ The UAI backend validates the approver, reserves the action in `sh_uai.ActionReq
 
 ### Service Bus and identity
 
-Reuse the existing namespace and system-assigned Function App managed identity. Verify/create `ingress-sam` and `status-update` queues (Basic, 1 GB, TTL 7 days, max delivery 10, lock 1 minute, dead-letter on expiration). Assign Azure Service Bus Data Sender to the Function App identity on both queues in addition to `ingress-outlook`. No receiver role is needed yet. No additional storage or App Registration is required for SAM ingestion.
+Reuse the existing namespace and system-assigned Function App managed identity. Verify/create `ingress-sam` and `notify-teams` queues (Basic, 1 GB, TTL 7 days, max delivery 10, lock 1 minute, dead-letter on expiration), plus `ingress-outlook` and `sam-actions`. The Function needs Data Receiver for consumed queues and Data Sender for published queues. Current SAM decision events use `ingress-sam`, not the legacy `status-update` queue.
 
 ### Settings and mapping
 
@@ -98,32 +153,35 @@ In the **SAM App Service backend** (`brakesIndia-uaipoc-sam`) > Environment vari
 
 `brakesIndiaPoc-sam-app` remains the SAM user-login identity. It is not mapped to this Function App. No Graph API permissions or SAM app secret are needed for this connector. Keep existing Function App host settings and UAI SSO unchanged.
 
-### API contract (proposed, adapt to actual SAM backend)
+### Current SAM API contract
 
-POST `/api/sam/events` with `Content-Type: application/json` and `x-functions-key`. `examples/sam_created.json` and `examples/sam_approved.json` contain test events. Replace recipientId with the test approver's Entra user object ID. Use a unique requestId for each sanction request. `Created` requires version 1 and Pending; `StatusUpdated` requires version >=2 and Approved or Rejected. The SAM backend must assign a monotonically increasing version per source request and keep the same version on retry. `occurredAt` is the actual source event timestamp with timezone. INR amount is a decimal string, not a JSON float. The connector derives a stable action ID from source + request ID and a distinct event ID from action ID + version. The caller does not supply a deep link. Both events preserve the action ID; only the create event contains request details. Do not send the function key or personal data beyond the agreed payload.
+POST `/api/sam/events` with `Content-Type: application/json` and `x-functions-key`. Current events use `sourceSystem: "SAM"`, a UUID `sourceRecordId`, `requesterEmail`, `approverEmail`, `referenceNumber`, `title`, `amount`, `currency`, `priority` and timezone-qualified `occurredAt`. New requests use `eventType: "RequestCreated"`, `status: "Pending"`, version 1. Decisions use `RequestApproved` / `RequestRejected`, matching Approved / Rejected status and version >=2. Retry an event with the same version and body. Deep links and stable IDs are derived internally.
 
-### Test via PowerShell (after deployment)
+The JSON examples and `test_sam_payload.py` describe an older contract (`source`, `requestId`, `Created` / `StatusUpdated`); do not use them for current live requests. Current creation/decision fixtures and connector tests are in `tests/test_sam_decision.py`.
+
+### Live smoke test (after deploying both apps)
+
+1. Use two test accounts: requester A and approver B. Create a real test request in SAM assigned to B. Only B should receive an actionable approval card.
+2. Approve in SAM as B. B's UAI item and original bot card must show Approved; A's outcome notification must have no decision controls.
+3. Repeat with new requests, approving/rejecting through UAI and the bot. Check Processing -> Approved/Rejected in UAI, the matching SAM status, and final original bot card after the dispatcher runs. An unauthorized user must not be able to submit a decision.
+4. Send a test email matching the existing Outlook rule. Verify it reaches the configured folder, then UAI and the Teams activity feed, and that Open source opens the original email.
+5. Inspect Function failures, queue dead letters and failed outboxes if any hop is missing. Do not replay real business approvals while troubleshooting.
+
+HTTP 202 from SAMConnector means Service Bus accepted the event, not that SQL/Teams processing completed. HTTP 400 indicates an invalid event; 500 configuration failure; 503 publish failure (retry the identical event); 413 oversized payload. SAM should publish after committing its transaction and use an outbox for reliable retries.
+
+Basic Service Bus does not deduplicate or guarantee ordering. SQL deduplication handles repeated event IDs; version-aware reconciliation of a decision arriving before its creation is not implemented. Ensure SAM publishes creation before decisions and monitor failures; ordering is still a limitation, not a verified guarantee.
+
+### Local validation
+
+From this repository's root, with the existing Python environment activated:
 
 ```powershell
-$uri = 'https://<actual-function-host>/api/sam/events'
-$key = [System.Net.NetworkCredential]::new('', (Read-Host 'SAM function key' -AsSecureString)).Password
-$headers = @{'x-functions-key' = $key}
-$body = Get-Content .\examples\sam_created.json -Raw | ConvertFrom-Json
-$body.recipientId = '<test approver Entra object ID>'
-$body.occurredAt = [DateTimeOffset]::UtcNow.ToString('o')
-Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json' -Body ($body | ConvertTo-Json)
-$update = Get-Content .\examples\sam_approved.json -Raw | ConvertFrom-Json
-$update.recipientId = $body.recipientId
-$update.requestId = $body.requestId
-$update.occurredAt = [DateTimeOffset]::UtcNow.ToString('o')
-Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType 'application/json' -Body ($update | ConvertTo-Json)
-Remove-Variable key, headers
+python -m unittest tests.test_bot_notifications tests.test_sam_decision tests.test_sam_actions tests.test_payload -v
 ```
 
-Expected HTTP 202 after successful Service Bus publish, not after UAI processing. Check Service Bus Explorer **Peek** on `ingress-sam` and `status-update`. Same actionId, distinct eventId. HTTP 400 invalid event; 401/403 authorization or access policy; 500 invalid configuration; 503 publish failure (retry identical event); 413 payload too large. Verify the deep link in an authenticated SAM browser session; the request ID must actually exist in SAM. `examples/sam_backend_client.py` is a server-side integration sample to copy into SAM (excluded from Function deployment), not a complete SAM application. Invoke after SAM commits the create/approval transaction; use an outbox for reliable retry.
+The full discovery suite additionally runs the obsolete-contract tests noted above.
+SQL Server execution, deployed Azure services, Teams delivery and mailbox rules require
+live verification in your environment.
 
-Basic Service Bus does not deduplicate or guarantee cross-queue ordering. Future consumers must deduplicate by eventId and apply version-aware status changes, including an update arriving before creation (persist/defer it; never overwrite newer status with Pending). No consumers are registered now; messages accumulate until processed or expire. No actual business approval is performed by the Function. SQL/UAI/Teams/Bot integration is not implemented in this package.
-
-Local pure Python tests: `python -m unittest discover -s tests -v`. Azure SDK/runtime and live service deployment require verification in your environment.
-
-Microsoft HTTP trigger/key reference: https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-http-webhook-trigger
+Reference:
+[Azure Functions HTTP triggers and keys](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-http-webhook-trigger).

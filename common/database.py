@@ -305,6 +305,21 @@ MAX_OUTBOX_ATTEMPTS = 5
 OUTBOX_LEASE_SECONDS = 300
 
 
+def requeue_bot_card(cursor, notification_id):
+    """Keep the saved activity ID so the dispatcher updates the original card."""
+    cursor.execute("""
+        UPDATE sh_uai.NotificationOutbox
+        SET Status = 'Pending',
+            AttemptCount = 0,
+            NextAttemptAt = NULL,
+            ErrorMessage = NULL,
+            UpdatedAt = SYSUTCDATETIME()
+        WHERE NotificationId = %s
+          AND Channel = 'TeamsBot'
+          AND Status IN ('Sent', 'Failed')
+    """, (notification_id,))
+
+
 def claim_outbox(outbox_id):
 
     with db_transaction() as cursor:
@@ -369,6 +384,7 @@ def claim_outbox(outbox_id):
                 o.Channel,
                 o.Status,
                 o.AttemptCount,
+                o.TeamsMessageId,
 
                 CONVERT(
                     varchar(36), n.NotificationId
@@ -415,7 +431,8 @@ def claim_outbox(outbox_id):
 def mark_outbox_sent(
     outbox_id,
     attempt_count,
-    teams_message_id=None
+    teams_message_id=None,
+    delivered_payload=None
 ):
 
     with db_transaction() as cursor:
@@ -442,7 +459,23 @@ def mark_outbox_sent(
             attempt_count
         ))
 
-        return cursor.fetchone() is not None
+        updated = cursor.fetchone() is not None
+        if updated and delivered_payload is not None:
+            # A decision can arrive while the first card is in flight. Save its
+            # activity ID, then retry with the latest payload instead of losing the update.
+            cursor.execute("""
+                SELECT n.NotificationId
+                FROM sh_uai.NotificationOutbox o
+                INNER JOIN sh_uai.Notifications n
+                    ON n.NotificationId = o.NotificationId
+                WHERE o.OutboxId = %s
+                  AND o.Channel = 'TeamsBot'
+                  AND n.Payload <> %s
+            """, (outbox_id, delivered_payload))
+            changed = cursor.fetchone()
+            if changed:
+                requeue_bot_card(cursor, str(changed["NotificationId"]))
+        return updated
 
 
 def mark_outbox_failed(

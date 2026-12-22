@@ -41,6 +41,15 @@ def _payload_value(record, *keys):
 
 def build_card(record):
     notification_id = str(record["NotificationId"])
+    status = _payload_value(record, "status")
+    decision = status if status in ("Approved", "Rejected") else None
+    approver = _payload_value(record, "approverEmail").strip().lower()
+    recipient = (record.get("RecipientEmail") or "").strip().lower()
+    actionable = (
+        record.get("SourceApp") == "SAM" and status == "Pending"
+        and bool(approver) and approver == recipient
+        and _payload_value(record, "uaiStatus") != "Completed"
+    )
     facts = [
         {"title": "Source", "value": record.get("SourceApp") or ""},
         {"title": "Priority", "value": record.get("Priority") or ""},
@@ -50,8 +59,8 @@ def build_card(record):
          "value": _payload_value(record, "sender", "requesterName", "requesterEmail")},
     ]
     body = [
-        {"type": "TextBlock", "text": "Approval required",
-         "weight": "Bolder", "color": "Accent"},
+        {"type": "TextBlock", "text": decision or ("Approval required" if actionable else "Notification"),
+         "weight": "Bolder", "color": {"Approved": "Good", "Rejected": "Attention"}.get(decision, "Accent")},
         {"type": "TextBlock", "text": record.get("Title") or "",
          "weight": "Bolder", "size": "Medium", "wrap": True},
         {"type": "FactSet", "facts": [f for f in facts if f["value"]]},
@@ -59,16 +68,17 @@ def build_card(record):
     if record.get("Message"):
         body.append({"type": "TextBlock", "text": record["Message"][:500],
                      "wrap": True, "isSubtle": True})
-    body.append({"type": "Input.Text", "id": "comments", "isMultiline": True,
-                 "placeholder": "Comments (required)"})
-
-    data = {"notificationId": notification_id}
-    actions = [
-        {"type": "Action.Execute", "title": "Approve", "verb": "approve",
-         "style": "positive", "data": data},
-        {"type": "Action.Execute", "title": "Reject", "verb": "reject",
-         "style": "destructive", "data": data},
-    ]
+    actions = []
+    if actionable:
+        body.append({"type": "Input.Text", "id": "comments", "isMultiline": True,
+                     "placeholder": "Comments (required)"})
+        data = {"notificationId": notification_id}
+        actions += [
+            {"type": "Action.Execute", "title": "Approve", "verb": "approve",
+             "style": "positive", "data": data},
+            {"type": "Action.Execute", "title": "Reject", "verb": "reject",
+             "style": "destructive", "data": data},
+        ]
     url = record.get("RedirectUrl") or ""
     if url.startswith("https://"):
         actions.append({"type": "Action.OpenUrl", "title": "Open source", "url": url})
@@ -105,7 +115,12 @@ def send_bot_notification(record):
     url = (f"{service_url.rstrip('/')}/v3/conversations/"
            f"{quote(conversation['ConversationId'], safe='')}/activities")
 
-    response = requests.post(
+    message_id = record.get("TeamsMessageId")
+    send = requests.put if message_id else requests.post
+    if message_id:
+        url += f"/{quote(message_id, safe='')}"
+        activity["id"] = message_id
+    response = send(
         url, json=activity,
         headers={"Authorization": f"Bearer {token}"},
         timeout=(10, 30),
@@ -116,4 +131,4 @@ def send_bot_notification(record):
         raise RuntimeError(f"Bot HTTP {response.status_code}")
 
     # The activity id lets the backend update this card after a decision.
-    return response.json().get("id")
+    return message_id or response.json()["id"]

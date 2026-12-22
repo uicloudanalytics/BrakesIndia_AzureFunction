@@ -111,7 +111,7 @@ class FakeCursor:
         self.rows, self.updates = rows, []
 
     def execute(self, sql, params=None):
-        if sql.lstrip().startswith("UPDATE"):
+        if sql.lstrip().startswith("UPDATE sh_uai.Notifications"):
             self.updates.append(params)
 
     def fetchall(self):
@@ -126,8 +126,10 @@ class MarkDecidedTests(unittest.TestCase):
         def fake_transaction():
             yield cursor
 
-        with mock.patch.object(decision_db, "db_transaction", fake_transaction):
+        with mock.patch.object(decision_db, "db_transaction", fake_transaction), \
+                mock.patch.object(decision_db, "requeue_bot_card") as requeue:
             count = decision_db.mark_decided(REQUEST_ID, "Approver@Example.com", "evt", "Approved", "ok", "2026-12-17T10:15:00Z")
+        cursor.requeue = requeue
         return count, cursor
 
     def test_updates_payload_and_keeps_other_fields(self):
@@ -137,6 +139,12 @@ class MarkDecidedTests(unittest.TestCase):
         self.assertEqual(saved["status"], "Approved")
         self.assertEqual(saved["referenceNumber"], "SAM-1")
         self.assertEqual(saved["completedDate"], "2026-12-17T10:15:00Z")
+        cursor.requeue.assert_called_once_with(cursor, "n1")
+
+    def test_repeated_decision_does_not_reset_card_delivery_attempts(self):
+        payload = {"status": "Approved", "decisionComments": "ok", "completedDate": "2026-12-17T10:15:00Z"}
+        _, cursor = self.run_with([{"NotificationId": "n1", "Payload": json.dumps(payload)}])
+        cursor.requeue.assert_not_called()
 
     def test_broken_payload_is_replaced(self):
         _, cursor = self.run_with([{"NotificationId": "n1", "Payload": "not json"}])

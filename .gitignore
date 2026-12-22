@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 .python_packages
 .vscode/
+*.code-workspace

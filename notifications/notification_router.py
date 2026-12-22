@@ -220,7 +220,8 @@ def notification_router(
     updated = mark_outbox_sent(
         outbox_id,
         attempt_count,
-        teams_message_id
+        teams_message_id,
+        delivered_payload=record.get("Payload") if channel == "TeamsBot" else None
     )
 
     if not updated:

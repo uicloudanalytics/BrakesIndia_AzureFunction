@@ -1,5 +1,6 @@
 .git/
 .vscode/
+*.code-workspace
 .venv/
 **/__pycache__/
 local.settings.json

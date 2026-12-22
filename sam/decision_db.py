@@ -1,7 +1,7 @@
-"""Database step for an approved / rejected request. Uses the existing transaction helper; database.py is unchanged."""
+"""Complete the approver's notification and schedule its bot card refresh in one transaction."""
 import json
 
-from common.database import db_transaction
+from common.database import db_transaction, requeue_bot_card
 
 
 def mark_decided(source_record_id, approver_email, event_id, status, comments, occurred_at):
@@ -28,6 +28,7 @@ def mark_decided(source_record_id, approver_email, event_id, status, comments, o
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
+            previous = dict(payload)
             payload.update(status=status, completedDate=occurred_at, decisionComments=comments)
 
             cursor.execute("""
@@ -37,5 +38,7 @@ def mark_decided(source_record_id, approver_email, event_id, status, comments, o
                     ReadAt = COALESCE(ReadAt, SYSUTCDATETIME())
                 WHERE NotificationId = %s
             """, (json.dumps(payload, ensure_ascii=False), str(row["NotificationId"])))
+            if payload != previous:
+                requeue_bot_card(cursor, str(row["NotificationId"]))
 
         return len(rows)
