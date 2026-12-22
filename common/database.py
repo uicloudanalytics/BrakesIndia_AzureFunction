@@ -2,6 +2,7 @@
 import os
 import json
 import hashlib
+import uuid
 from contextlib import contextmanager
 
 import pymssql
@@ -101,6 +102,37 @@ def get_user_by_email(cursor, email):
         )
 
     return users[0]
+
+
+def get_outlook_recipients():
+    with db_transaction() as cursor:
+        cursor.execute("""
+            SELECT id, email, azure_oid
+            FROM dbo.[user]
+            WHERE is_active = 1 AND is_deleted = 0
+              AND NULLIF(LTRIM(RTRIM(email)), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM(azure_oid)), '') IS NOT NULL
+        """)
+        rows = cursor.fetchall()
+
+    recipients = []
+    emails, object_ids = set(), set()
+    for row in rows:
+        mailbox = row["email"].strip().lower()
+        try:
+            recipient_id = str(uuid.UUID(str(row["azure_oid"]).strip()))
+        except ValueError as exc:
+            raise ValueError(f"Invalid Outlook Entra object ID for UAI user {row['id']}") from exc
+        if mailbox in emails or recipient_id in object_ids:
+            raise ValueError("Ambiguous Outlook user mapping: duplicate email or Entra object ID")
+        emails.add(mailbox)
+        object_ids.add(recipient_id)
+        recipients.append({
+            "user_id": str(row["id"]),
+            "mailbox": mailbox,
+            "recipient_id": recipient_id,
+        })
+    return recipients
 
 
 def validate_length(value, field, max_length):

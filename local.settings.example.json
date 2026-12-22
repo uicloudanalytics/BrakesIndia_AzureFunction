@@ -6,8 +6,6 @@
     "OUTLOOK_CLIENT_ID": "",
     "OUTLOOK_TENANT_ID": "",
     "OUTLOOK_CLIENT_SECRET": "",
-    "OUTLOOK_MAILBOX": "",
-    "OUTLOOK_RECIPIENT_ID": "",
     "OUTLOOK_FOLDER_NAME": "UAI-Actions",
     "OUTLOOK_POLL_SCHEDULE": "0 */2 * * * *",
     "ServiceBusConnection__fullyQualifiedNamespace": "brakesindia-uaipoc.servicebus.windows.net",

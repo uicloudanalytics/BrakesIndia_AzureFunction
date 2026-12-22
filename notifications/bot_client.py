@@ -90,6 +90,12 @@ def build_card(record):
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
+        "refresh": {
+            "action": {
+                "type": "Action.Execute", "title": "Refresh status", "verb": "refresh",
+                "associatedInputs": "none", "data": {"notificationId": notification_id},
+            },
+        },
         "body": body,
         "actions": actions,
     }

@@ -30,6 +30,9 @@ class BotCardTests(unittest.TestCase):
         ]:
             with self.subTest(status=status, recipient=recipient, source=source):
                 card = bot_client.build_card(record(status, recipient, source))
+                self.assertEqual(card["refresh"]["action"]["verb"], "refresh")
+                self.assertEqual(card["refresh"]["action"]["data"], {"notificationId": "n1"})
+                self.assertEqual(card["refresh"]["action"]["associatedInputs"], "none")
                 self.assertEqual(any(a["type"] == "Action.Execute" for a in card["actions"]), actionable)
                 self.assertEqual(any(b["type"] == "Input.Text" for b in card["body"]), actionable)
                 if status in ("Approved", "Rejected"):
